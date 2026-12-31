@@ -62,6 +62,35 @@ public class UserController(IUserService userService, ICurrentUser currentUser) 
     }
 
     [Authorize]
+    [HttpPut("me/email")]
+    public async Task<ActionResult<UserProfileDto>> ChangeEmail(
+        [FromBody] ChangeEmailRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (currentUser.UserId is not { } userId)
+            return Problem(statusCode: StatusCodes.Status401Unauthorized, title: "用户身份无效。");
+
+        var result = await userService.ChangeEmailAsync(userId, request, cancellationToken);
+        return result.Status switch
+        {
+            ChangeEmailStatus.Success => Ok(result.Response),
+            ChangeEmailStatus.UserNotFound => Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "用户不存在。"),
+            ChangeEmailStatus.InvalidCurrentPassword => Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "当前密码不正确。"),
+            ChangeEmailStatus.InvalidEmail => Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "邮箱格式无效。"),
+            ChangeEmailStatus.EmailAlreadyExists => Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "该邮箱已被其他账号绑定。"),
+            _ => throw new InvalidOperationException("未知结果。")
+        };
+    }
+
+    [Authorize]
     [HttpPut("me/password")]
     public async Task<IActionResult> ChangePassword(
         [FromBody] ChangePasswordRequest request,

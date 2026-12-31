@@ -17,7 +17,8 @@ namespace TangyuanBackend.Services.Auth;
 public class MailPasswordAuthService(
     AppDbContext db,
     IPasswordHasher<Models.User> passwordHasher,
-    IOptions<JwtOptions> jwtOptions) : IAuthService
+    IOptions<JwtOptions> jwtOptions,
+    IConfiguration configuration) : IAuthService
 {
     public async Task<RegisterResult> RegisterAsync(
         RegisterRequest request,
@@ -72,9 +73,28 @@ public class MailPasswordAuthService(
         LoginRequest request,
         CancellationToken cancellationToken = default)
     {
-        var email = request.Email.Trim().ToLowerInvariant();
-        var user = await db.Users
-            .SingleOrDefaultAsync(u => u.MailAddress.Value == email, cancellationToken);
+        var identifier = request.Email.Trim();
+        Models.User? user;
+        if (identifier.Contains('@'))
+        {
+            var email = identifier.ToLowerInvariant();
+            user = await db.Users
+                .SingleOrDefaultAsync(u => u.MailAddress.Value == email, cancellationToken);
+        }
+        else if (configuration.GetValue("Auth:AllowLegacyPhoneLogin", false))
+        {
+            var phone = NormalizePhone(identifier);
+            var matches = await db.Users
+                .Where(u => u.PhoneNumber == phone)
+                .Take(2)
+                .ToListAsync(cancellationToken);
+            user = matches.Count == 1 ? matches[0] : null;
+        }
+        else
+        {
+            return null;
+        }
+
         if (user is null)
             return null;
 
@@ -150,4 +170,15 @@ public class MailPasswordAuthService(
 
     private static string? NormalizeRegion(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToUpperInvariant();
+
+    private static string NormalizePhone(string value)
+    {
+        var cleaned = value.Replace(" ", string.Empty).Replace("-", string.Empty);
+        if (cleaned.StartsWith("+86", StringComparison.Ordinal))
+            cleaned = cleaned[3..];
+        else if (cleaned.StartsWith("86", StringComparison.Ordinal) && cleaned.Length == 13)
+            cleaned = cleaned[2..];
+
+        return cleaned;
+    }
 }

@@ -80,6 +80,58 @@ public class UserService(
                 user.CreatedAt));
     }
 
+    public async Task<ChangeEmailResult> ChangeEmailAsync(
+        long userId,
+        ChangeEmailRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        MailAddress mailAddress;
+        try
+        {
+            mailAddress = new MailAddress(request.Email);
+        }
+        catch (ArgumentException)
+        {
+            return new ChangeEmailResult(ChangeEmailStatus.InvalidEmail);
+        }
+
+        var user = await db.Users.SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        if (user is null)
+            return new ChangeEmailResult(ChangeEmailStatus.UserNotFound);
+
+        var verification = passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.CurrentPassword);
+        if (verification == PasswordVerificationResult.Failed)
+            return new ChangeEmailResult(ChangeEmailStatus.InvalidCurrentPassword);
+
+        if (await db.Users.AnyAsync(u => u.Id != userId && u.MailAddress.Value == mailAddress.Value, cancellationToken))
+            return new ChangeEmailResult(ChangeEmailStatus.EmailAlreadyExists);
+
+        user.MailAddress = mailAddress;
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            return new ChangeEmailResult(ChangeEmailStatus.EmailAlreadyExists);
+        }
+
+        return new ChangeEmailResult(
+            ChangeEmailStatus.Success,
+            new UserProfileDto(
+                user.Id,
+                user.MailAddress.Value,
+                user.Nickname.Value,
+                user.Role.ToString(),
+                user.AvatarGuid,
+                user.PhoneNumber,
+                user.IsoRegionName,
+                user.Bio,
+                user.CreatedAt));
+    }
+
     public async Task<ChangePasswordResult> ChangePasswordAsync(
         long userId,
         ChangePasswordRequest request,

@@ -14,6 +14,11 @@ public interface IUserService
         UpdateProfileRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<ChangeEmailResult> ChangeEmailAsync(
+        long userId,
+        ChangeEmailRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<ChangePasswordResult> ChangePasswordAsync(
         long userId,
         ChangePasswordRequest request,
