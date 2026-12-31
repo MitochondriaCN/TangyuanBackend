@@ -1,0 +1,52 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using TangyuanBackend.Dtos.Auth;
+using TangyuanBackend.Services.Auth;
+
+namespace TangyuanBackend.Controllers;
+
+[ApiController]
+[Route("auth")]
+public class AuthController(IAuthService authService, ICapabilityService capabilityService) : ControllerBase
+{
+    [Authorize]
+    [HttpGet("capabilities")]
+    public async Task<ActionResult<CapabilitiesResponse>> Capabilities(CancellationToken cancellationToken) =>
+        Ok(await capabilityService.GetCapabilitiesAsync(User, cancellationToken));
+
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    [HttpPost("register")]
+    public async Task<ActionResult<LoginResponse>> Register(
+        [FromBody] RegisterRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await authService.RegisterAsync(request, cancellationToken);
+        return result.Status switch
+        {
+            RegisterStatus.Success => Created(uri: null as Uri, value: result.Response),
+            RegisterStatus.EmailAlreadyExists => Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "邮箱已注册。"),
+            RegisterStatus.InvalidProfile => Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "邮箱或昵称格式无效。"),
+            _ => throw new InvalidOperationException("未知注册结果。")
+        };
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    [HttpPost("login")]
+    public async Task<ActionResult<LoginResponse>> Login(
+        [FromBody] LoginRequest request,
+        CancellationToken cancellationToken)
+    {
+        var response = await authService.LoginAsync(request, cancellationToken);
+        if (response is null)
+            return Problem(statusCode: StatusCodes.Status401Unauthorized, title: "邮箱或密码错误。");
+
+        return Ok(response);
+    }
+}
