@@ -1,4 +1,4 @@
-name: Build and Publish Image
+name: Build and Deploy
 
 on:
   push:
@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -25,12 +29,52 @@ jobs:
           dotnet restore
           dotnet build --no-restore --nologo -c Release
 
-  publish-image:
+  deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      DOCKER_PLATFORM: ${{ vars.DOCKER_PLATFORM || 'linux/amd64' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing GitHub Actions secret: $name"
+              exit 1
+            fi
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host deploy-target
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            Port $DEPLOY_PORT
+            IdentityFile ~/.ssh/id_ed25519
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 30
+            ServerAliveCountMax 6
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh deploy-target 'sudo -n test -s /opt/tangyuan/app.env && docker info >/dev/null'
+
+      - uses: docker/setup-qemu-action@v3
 
       - uses: docker/setup-buildx-action@v3
 
@@ -47,10 +91,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: TangyuanBackend/Dockerfile
+          platforms: ${{ env.DOCKER_PLATFORM }}
           push: true
           tags: |
             ${{ steps.image.outputs.name }}:${{ github.sha }}
@@ -58,3 +104,23 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Deploy from GHCR
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          remote_dir="/tmp/tangyuan-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh deploy-target "mkdir -p '$remote_dir'"
+          scp scripts/deploy.sh "deploy-target:$remote_dir/"
+          ssh deploy-target "sudo bash '$remote_dir/deploy.sh' '$IMAGE_REF'"
+
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          if [ -s ~/.ssh/config ]; then
+            ssh deploy-target "rm -rf '/tmp/tangyuan-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}'" || true
+          fi
+          rm -f ~/.ssh/id_ed25519
